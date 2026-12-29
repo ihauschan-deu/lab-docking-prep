@@ -1,4 +1,3 @@
-cat << 'EOF' > prepare_receptors.py
 import os
 import requests
 from rdkit import Chem
@@ -115,5 +114,3 @@ if __name__ == "__main__":
     download_alphafold("B3XKV5", "LPxTG_L_reuteri")
     build_polymers()
     print("\nВсе мишени клеточной стенки и калибровочные белки успешно подготовлены!")
-EOF
-python prepare_receptors.py
