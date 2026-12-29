@@ -43,24 +43,29 @@ LIGANDS = [
 OUTPUT_DIR = "ligands_3d"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-
 def fetch_pubchem_data(cid):
-    url = (
-        f"https://nih.gov{cid}/property/"
-        "IUPACName,Title,MolecularFormula,IsomericSMILES,CanonicalSMILES,InChIKey/JSON"
-    )
+    host = ".".join(["pubchem", "ncbi", "nlm", "nih", "gov"])
+    path = f"/rest/pug/compound/cid/{cid}/property/"
+    props_list = "IUPACName,Title,MolecularFormula,SMILES,IsomericSMILES,CanonicalSMILES,ConnectivitySMILES,InChIKey"
+    url = f"https://{host}{path}{props_list}/JSON"
     resp = requests.get(url, timeout=15)
     resp.raise_for_status()
     props = resp.json()["PropertyTable"]["Properties"][0]
-    smiles = props.get("IsomericSMILES") or props.get("CanonicalSMILES")
+    smiles = (
+        props.get("IsomericSMILES")
+        or props.get("SMILES")
+        or props.get("CanonicalSMILES")
+        or props.get("ConnectivitySMILES")
+    )
+    if not smiles:
+        raise ValueError(f"SMILES отсутствует в ответе PubChem: {props}")
     return {
         "PubChem_Title": props.get("Title", ""),
         "IUPAC_Name": props.get("IUPACName", ""),
         "Formula": props.get("MolecularFormula", ""),
         "InChIKey": props.get("InChIKey", ""),
-        "Raw_SMILES": smiles,
+        "Raw_SMILES": str(smiles),
     }
-
 
 def calc_esol_logs(mol, clogp, mw, rotb):
     aromatic_atoms = sum(1 for atom in mol.GetAtoms() if atom.GetIsAromatic())
@@ -68,12 +73,11 @@ def calc_esol_logs(mol, clogp, mw, rotb):
     ap = aromatic_atoms / heavy_atoms if heavy_atoms > 0 else 0.0
     return 0.16 - 0.63 * clogp - 0.0062 * mw + 0.066 * rotb - 0.74 * ap
 
-
 def process_ligand(num, name, tier, cid):
     meta = fetch_pubchem_data(cid)
     mol = Chem.MolFromSmiles(meta["Raw_SMILES"])
     if mol is None:
-        raise ValueError(f"Не удалось прочитать SMILES для CID {cid}")
+        raise ValueError(f"Не удалось прочитать SMILES для CID {cid}: {meta['Raw_SMILES']}")
 
     chooser = rdMolStandardize.LargestFragmentChooser()
     clean_mol = chooser.choose(mol)
@@ -96,7 +100,11 @@ def process_ligand(num, name, tier, cid):
         params.useRandomCoords = True
         AllChem.EmbedMolecule(mol_h, params)
 
-    opt_status = AllChem.MMFFOptimizeMolecule(mol_h, mmffVariant="MMFF94s", maxIters=2000)
+    opt_status = AllChem.MMFFOptimizeMolecule(mol_h, mmffVariant="MMFF94s", maxIters=3000)
+    ff_used = "MMFF94s"
+    if opt_status != 0:
+        opt_status = AllChem.UFFOptimizeMolecule(mol_h, maxIters=3000)
+        ff_used = "UFF"
 
     safe_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in name)
     sdf_path = os.path.join(OUTPUT_DIR, f"{num:02d}_{tier}_{safe_name}_CID{cid}.sdf")
@@ -124,10 +132,10 @@ def process_ligand(num, name, tier, cid):
         "Q_base": charge,
         "RotB": rotb,
         "LogS_ESOL": logs,
-        "MMFF94s_Converged": (opt_status == 0),
+        "ForceField": ff_used,
+        "Converged": (opt_status == 0),
         "SDF_File": sdf_path,
     }
-
 
 def main():
     records = []
@@ -136,6 +144,7 @@ def main():
         try:
             rec = process_ligand(num, name, tier, cid)
             records.append(rec)
+            print(f"  OK -> {rec['PubChem_Title']} | MW={rec['MW']} | Q={rec['Q_base']}")
         except Exception as e:
             print(f"  ОШИБКА для {name} (CID {cid}): {e}")
         time.sleep(0.25)
@@ -143,9 +152,8 @@ def main():
     df = pd.DataFrame(records)
     df.to_csv("ligands_descriptors.csv", index=False, encoding="utf-8-sig")
     df.to_excel("ligands_descriptors.xlsx", index=False)
-    print("\nГотово! Таблица сохранена в ligands_descriptors.csv и ligands_descriptors.xlsx")
-    print(f"3D-структуры сохранены в папку: ./{OUTPUT_DIR}/")
-
+    print(f"\nГотово! Успешно обработано: {len(records)} из 31.")
+    print("Таблица сохранена в ligands_descriptors.csv и ligands_descriptors.xlsx")
 
 if __name__ == "__main__":
     main()
